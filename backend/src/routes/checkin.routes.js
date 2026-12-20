@@ -46,8 +46,10 @@ function buildBroadcast(member, checkin, membership, deviceInfo = null) {
           photo_url: member.photo_url,
         }
       : null,
+    package_type: membership ? membership.package_type : null,
     membership_status: membership ? membership.computed_status : null,
     membership_end_date: membership ? membership.end_date : null,
+    days_remaining: membership ? membership.days_remaining : null,
     device_count: deviceInfo?.device_count || 0,
     is_new_device: Boolean(deviceInfo?.is_new_device),
   };
@@ -216,6 +218,7 @@ router.post(
       // 6) Üyelik durumunu tarihe göre otomatik hesapla
       const membershipResult = await pool.query(
         `SELECT *,
+                GREATEST(0, (end_date - CURRENT_DATE + 1))::int AS days_remaining,
                 CASE
                   WHEN frozen THEN 'frozen'
                   WHEN CURRENT_DATE < start_date THEN 'upcoming'
@@ -268,7 +271,14 @@ router.post(
       res.status(201).json({
         checkin: success,
         distance_meters: Math.round(distance),
+        gym_name: gym.name,
+        member: {
+          id: member.id,
+          full_name: member.full_name,
+          photo_url: member.photo_url,
+        },
         membership,
+        days_remaining: membership.days_remaining,
         device_count: deviceInfo.device_count,
       });
     } catch (err) {
@@ -311,9 +321,15 @@ router.get('/gym/:gymId', authenticate, requireRole('owner'), requireGymOwnershi
 
     const query = `
       SELECT c.*, m.full_name, m.photo_url,
+             ms.package_type,
+             ms.end_date AS membership_end_date,
+             CASE WHEN ms.end_date IS NOT NULL THEN GREATEST(0, (ms.end_date - CURRENT_DATE + 1))::int ELSE NULL END AS days_remaining,
              COALESCE(dev.device_count, 0)::int AS device_count
       FROM checkins c
       LEFT JOIN members m ON m.id = c.member_id
+      LEFT JOIN LATERAL (
+        SELECT package_type, end_date FROM memberships WHERE member_id = c.member_id ORDER BY end_date DESC, created_at DESC LIMIT 1
+      ) ms ON true
       LEFT JOIN LATERAL (
         SELECT COUNT(*)::int AS device_count FROM member_devices WHERE member_id = c.member_id AND is_active = true
       ) dev ON true

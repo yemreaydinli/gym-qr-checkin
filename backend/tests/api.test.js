@@ -247,6 +247,8 @@ test('5. Check-in senaryoları, canlı Socket.io yayını, mükerrer engel ve do
     assert.equal(okCheckin.status, 201);
     assert.equal(okCheckin.data.checkin.result, 'success');
     assert.equal(okCheckin.data.device_count, 2);
+    assert.equal(okCheckin.data.gym_name, 'Merkez Spor Salonu');
+    assert.ok(okCheckin.data.days_remaining >= 1);
 
     // 5f. Mükerrer giriş -> 429 duplicate
     const dupCheckin = await api('POST', '/api/checkins', {
@@ -297,4 +299,46 @@ test('6. Refresh token, QR yenileme ve üye listesinde cihaz sayısı raporlama 
   const regen = await api('POST', `/api/gyms/${gym1.id}/regenerate-qr`, { token: owner1Token });
   assert.equal(regen.status, 200);
   assert.notEqual(regen.data.gym.qr_token, gym1.qr_token);
+});
+
+test('7. İlk fotoğraf yüklemesinden sonra üye fotoğrafı kilitlenir, sadece salon sahibi sıfırlayabilir', async () => {
+  // 1x1 geçerli PNG
+  const tinyPng = Buffer.from(
+    'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=',
+    'base64'
+  );
+
+  async function uploadMemberPhoto(token, urlPath) {
+    const form = new FormData();
+    form.append('photo', new Blob([tinyPng], { type: 'image/png' }), 'avatar.png');
+    const res = await fetch(`${baseUrl}${urlPath}`, {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${token}` },
+      body: form,
+    });
+    return { status: res.status, data: await res.json() };
+  }
+
+  // Üyenin ilk fotoğraf yüklemesi başarılı olmalı ve kilitlenmeli
+  const firstUpload = await uploadMemberPhoto(memberToken, '/api/members/me/photo');
+  assert.equal(firstUpload.status, 200);
+  assert.equal(firstUpload.data.photo_locked, true);
+
+  // Üye ikinci kez değiştirmeye çalıştığında 403 almalı
+  const secondUpload = await uploadMemberPhoto(memberToken, '/api/members/me/photo');
+  assert.equal(secondUpload.status, 403);
+
+  // Salon sahibi kilidi açabilmeli
+  const unlock = await api('DELETE', `/api/members/gym/${gym1.id}/member/${memberId}/photo`, {
+    token: owner1Token,
+  });
+  assert.equal(unlock.status, 200);
+  assert.equal(unlock.data.unlocked, true);
+
+  // Kilit açıldıktan sonra üye tekrar yükleyebilmeli
+  const afterUnlock = await uploadMemberPhoto(memberToken, '/api/members/me/photo');
+  assert.equal(afterUnlock.status, 200);
+
+  // Test dosyasını temizle
+  await api('DELETE', `/api/members/gym/${gym1.id}/member/${memberId}/photo`, { token: owner1Token });
 });

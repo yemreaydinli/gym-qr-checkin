@@ -74,6 +74,7 @@ export default function MemberHome() {
   }
 
   const st = membership ? (STATUS_LABELS[membership.computed_status] || STATUS_LABELS.expired) : null;
+  const isPhotoLocked = Boolean(profile?.photo_url);
 
   return (
     <div className="app-shell">
@@ -90,29 +91,52 @@ export default function MemberHome() {
           <div className="card" style={{ textAlign: 'center' }}>
             <div
               className="avatar"
-              style={{ width: 88, height: 88, margin: '0 auto 14px', fontSize: '1.4rem', cursor: 'pointer' }}
-              onClick={() => fileRef.current?.click()}
+              style={{
+                width: 92,
+                height: 92,
+                margin: '0 auto 12px',
+                fontSize: '1.4rem',
+                cursor: isPhotoLocked ? 'default' : 'pointer',
+              }}
+              onClick={() => {
+                if (!isPhotoLocked) fileRef.current?.click();
+              }}
             >
               {profile.photo_url
                 ? <img src={`${API_URL}${profile.photo_url}`} alt={profile.full_name} />
                 : profile.full_name.slice(0, 2).toUpperCase()}
             </div>
-            <input ref={fileRef} type="file" accept="image/*" style={{ display: 'none' }} onChange={handlePhotoChange} />
-            <button
-              className="link-muted"
-              style={{ background: 'none', border: 'none', marginBottom: 14 }}
-              onClick={() => fileRef.current?.click()}
-              disabled={uploading}
-            >
-              {uploading ? 'Yükleniyor...' : (profile.photo_url ? 'Fotoğrafı değiştir' : 'Fotoğraf ekle')}
-            </button>
+
+            {!isPhotoLocked ? (
+              <div style={{ marginBottom: 14 }}>
+                <input ref={fileRef} type="file" accept="image/*" style={{ display: 'none' }} onChange={handlePhotoChange} />
+                <button
+                  className="link-muted"
+                  style={{ background: 'none', border: 'none' }}
+                  onClick={() => fileRef.current?.click()}
+                  disabled={uploading}
+                >
+                  {uploading ? 'Yükleniyor...' : '📷 Profil fotoğrafı ekle'}
+                </button>
+                <div className="text-dim" style={{ fontSize: '0.75rem', marginTop: 4 }}>
+                  Güvenlik için ilk yüklemeden sonra fotoğraf kilitlenir.
+                </div>
+              </div>
+            ) : (
+              <div className="text-dim" style={{ fontSize: '0.78rem', marginBottom: 14 }}>
+                🔒 Fotoğraf kilitli · Değişiklik için salon yönetimine başvurun
+              </div>
+            )}
 
             <h1 style={{ marginBottom: 4 }}>{profile.full_name}</h1>
             <p className="text-dim mono" style={{ marginBottom: 16 }}>{profile.phone_number}</p>
 
             {membership && st && (
               <div style={{ marginBottom: 20 }}>
-                <span className={`badge ${st.cls}`}>{st.label}</span>
+                <span className={`badge ${st.cls}`}>
+                  {st.label}
+                  {membership.computed_status === 'active' && membership.days_remaining != null && ` · ${membership.days_remaining} gün kaldı`}
+                </span>
                 <p className="text-dim text-sm mono" style={{ marginTop: 8 }}>
                   {membership.package_type} · {formatDateTR(membership.start_date)} → {formatDateTR(membership.end_date)}
                 </p>

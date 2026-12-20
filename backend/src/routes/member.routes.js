@@ -210,6 +210,7 @@ router.get('/me', authenticate, requireRole('member'), async (req, res, next) =>
 
     const membershipResult = await pool.query(
       `SELECT id, package_type, start_date, end_date, frozen,
+              GREATEST(0, (end_date - CURRENT_DATE + 1))::int AS days_remaining,
               CASE
                 WHEN frozen THEN 'frozen'
                 WHEN CURRENT_DATE < start_date THEN 'upcoming'
@@ -221,28 +222,43 @@ router.get('/me', authenticate, requireRole('member'), async (req, res, next) =>
       [req.user.id]
     );
 
-    res.json({ member: memberResult.rows[0], membership: membershipResult.rows[0] || null });
+    const memberRow = memberResult.rows[0];
+    res.json({
+      member: { ...memberRow, photo_locked: Boolean(memberRow.photo_url) },
+      membership: membershipResult.rows[0] || null,
+    });
   } catch (err) {
     next(err);
   }
 });
 
-// ============= (ÜYE) PROFİL FOTOĞRAFI YÜKLE =============
-router.post('/me/photo', authenticate, requireRole('member'), upload.single('photo'), async (req, res, next) => {
+// Fotoğraf kilidi kontrolü: üye ilk kez fotoğraf yükledikten sonra kendi başına değiştiremez.
+async function ensureMemberPhotoUnlocked(req, res, next) {
+  try {
+    const prev = await pool.query('SELECT photo_url FROM members WHERE id = $1', [req.user.id]);
+    if (prev.rows.length === 0) {
+      return res.status(404).json({ error: 'Üye bulunamadı.' });
+    }
+    if (prev.rows[0].photo_url) {
+      return res.status(403).json({
+        error: 'Güvenlik nedeniyle profil fotoğrafı ilk yüklemeden sonra kilitlenir. Değişiklik için salon yönetimi ile iletişime geçin.',
+      });
+    }
+    next();
+  } catch (err) {
+    next(err);
+  }
+}
+
+// ============= (ÜYE) İLK PROFİL FOTOĞRAFINI YÜKLE (sonrasında kilitlenir) =============
+router.post('/me/photo', authenticate, requireRole('member'), ensureMemberPhotoUnlocked, upload.single('photo'), async (req, res, next) => {
   try {
     if (!req.file) return res.status(400).json({ error: 'Fotoğraf yüklenmedi.' });
-
-    const prev = await pool.query('SELECT photo_url FROM members WHERE id = $1', [req.user.id]);
-    const oldPhotoUrl = prev.rows[0]?.photo_url;
 
     const photo_url = `/uploads/${req.file.filename}`;
     await pool.query('UPDATE members SET photo_url = $1, updated_at = now() WHERE id = $2', [photo_url, req.user.id]);
 
-    if (oldPhotoUrl && oldPhotoUrl !== photo_url) {
-      removeOldPhotoFile(oldPhotoUrl);
-    }
-
-    res.json({ photo_url });
+    res.json({ photo_url, photo_locked: true });
   } catch (err) {
     next(err);
   }
@@ -432,6 +448,84 @@ router.post(
         invite_code,
         invite_expires_at: expiresAt,
       });
+    } catch (err) {
+      next(err);
+    }
+  }
+);
+
+// ============= (SALON SAHİBİ) ÜYE FOTOĞRAFINI YÜKLE / GÜNCELLE (ownership korumalı) =============
+router.post(
+  '/gym/:gymId/member/:memberId/photo',
+  authenticate,
+  requireRole('owner'),
+  requireGymOwnership,
+  upload.single('photo'),
+  async (req, res, next) => {
+    try {
+      const { memberId, gymId } = req.params;
+      if (!isValidUuid(memberId)) {
+        if (req.file) removeOldPhotoFile(`/uploads/${req.file.filename}`);
+        return res.status(400).json({ error: 'Geçersiz üye kimliği.' });
+      }
+      if (!req.file) return res.status(400).json({ error: 'Fotoğraf yüklenmedi.' });
+
+      const existing = await pool.query(
+        'SELECT id, photo_url FROM members WHERE id = $1 AND gym_id = $2',
+        [memberId, gymId]
+      );
+      if (existing.rows.length === 0) {
+        removeOldPhotoFile(`/uploads/${req.file.filename}`);
+        return res.status(404).json({ error: 'Üye bu salonda bulunamadı.' });
+      }
+
+      const oldPhotoUrl = existing.rows[0].photo_url;
+      const photo_url = `/uploads/${req.file.filename}`;
+
+      await pool.query(
+        'UPDATE members SET photo_url = $1, updated_at = now() WHERE id = $2 AND gym_id = $3',
+        [photo_url, memberId, gymId]
+      );
+
+      if (oldPhotoUrl && oldPhotoUrl !== photo_url) {
+        removeOldPhotoFile(oldPhotoUrl);
+      }
+
+      res.json({ photo_url });
+    } catch (err) {
+      next(err);
+    }
+  }
+);
+
+// ============= (SALON SAHİBİ) ÜYE FOTOĞRAF KİLİDİNİ SIFIRLA (üye yeniden yükleyebilsin) =============
+router.delete(
+  '/gym/:gymId/member/:memberId/photo',
+  authenticate,
+  requireRole('owner'),
+  requireGymOwnership,
+  async (req, res, next) => {
+    try {
+      const { memberId, gymId } = req.params;
+      if (!isValidUuid(memberId)) {
+        return res.status(400).json({ error: 'Geçersiz üye kimliği.' });
+      }
+
+      const existing = await pool.query(
+        'SELECT id, photo_url FROM members WHERE id = $1 AND gym_id = $2',
+        [memberId, gymId]
+      );
+      if (existing.rows.length === 0) {
+        return res.status(404).json({ error: 'Üye bu salonda bulunamadı.' });
+      }
+
+      await pool.query(
+        'UPDATE members SET photo_url = NULL, updated_at = now() WHERE id = $1 AND gym_id = $2',
+        [memberId, gymId]
+      );
+
+      removeOldPhotoFile(existing.rows[0].photo_url);
+      res.json({ unlocked: true, member_id: memberId });
     } catch (err) {
       next(err);
     }

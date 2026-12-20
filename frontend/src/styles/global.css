@@ -299,3 +299,184 @@ p.subtitle { color: var(--text-dim); margin: 0 0 24px; }
 @media (max-width: 520px) {
   .grid-2 { grid-template-columns: 1fr; }
 }
+
+/* ---- Anlık Vurgu Kartı & Tam Ekran Banko (Kiosk) Modu ---- */
+.spotlight-card {
+  display: flex;
+  align-items: center;
+  gap: 20px;
+  padding: 22px;
+  border-radius: 14px;
+  margin-bottom: 18px;
+  border: 2px solid var(--border);
+  animation: spotlightPop 0.28s cubic-bezier(0.16, 1, 0.3, 1);
+}
+.spotlight-card.success {
+  background: linear-gradient(135deg, rgba(52, 211, 153, 0.2), rgba(19, 26, 33, 0.95));
+  border-color: var(--success);
+  box-shadow: 0 0 32px rgba(52, 211, 153, 0.18);
+}
+.spotlight-card.failed {
+  background: linear-gradient(135deg, rgba(248, 113, 113, 0.22), rgba(19, 26, 33, 0.95));
+  border-color: var(--danger);
+  box-shadow: 0 0 32px rgba(248, 113, 113, 0.2);
+}
+.spotlight-photo {
+  width: 112px;
+  height: 112px;
+  border-radius: 16px;
+  background: var(--bg);
+  border: 2px solid rgba(255, 255, 255, 0.18);
+  overflow: hidden;
+  flex-shrink: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 2.2rem;
+  font-weight: 800;
+  color: var(--text-dim);
+}
+.spotlight-photo img { width: 100%; height: 100%; object-fit: cover; }
+
+.kiosk-overlay {
+  position: fixed;
+  inset: 0;
+  z-index: 9999;
+  background: var(--bg);
+  display: flex;
+  flex-direction: column;
+  padding: 24px 32px;
+  transition: background 0.25s ease;
+}
+.kiosk-overlay.flash-success {
+  background: radial-gradient(circle at center, rgba(16, 185, 129, 0.36) 0%, #071912 70%);
+}
+.kiosk-overlay.flash-failed {
+  background: radial-gradient(circle at center, rgba(239, 68, 68, 0.38) 0%, #1c090b 70%);
+}
+.kiosk-topbar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+.kiosk-stage {
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  text-align: center;
+  padding: 20px 0;
+}
+.kiosk-photo {
+  width: 210px;
+  height: 210px;
+  border-radius: 28px;
+  background: var(--surface);
+  border: 4px solid rgba(255, 255, 255, 0.25);
+  overflow: hidden;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 4rem;
+  font-weight: 800;
+  margin-bottom: 22px;
+  box-shadow: 0 18px 48px rgba(0, 0, 0, 0.45);
+}
+.kiosk-photo img { width: 100%; height: 100%; object-fit: cover; }
+.kiosk-status-pill {
+  display: inline-block;
+  padding: 10px 26px;
+  border-radius: 999px;
+  font-size: 1.4rem;
+  font-weight: 800;
+  letter-spacing: 0.03em;
+  margin-bottom: 16px;
+}
+.kiosk-status-pill.success { background: var(--success); color: #052014; }
+.kiosk-status-pill.failed { background: var(--danger); color: #250606; }
+.kiosk-member-name {
+  font-size: clamp(2rem, 4.5vw, 3.4rem);
+  font-weight: 800;
+  margin: 0 0 10px;
+}
+.kiosk-meta {
+  font-size: 1.25rem;
+  color: var(--text);
+  opacity: 0.9;
+}
+.kiosk-recent-strip {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(210px, 1fr));
+  gap: 10px;
+  border-top: 1px solid rgba(255, 255, 255, 0.1);
+  padding-top: 16px;
+}
+
+@keyframes spotlightPop {
+  from { opacity: 0; transform: scale(0.96); }
+  to { opacity: 1; transform: scale(1); }
+}
+
+/* ---- Üye Hareketli "Göster-Geç" Onay Kartı (Ekran Görüntüsü Korumalı) ---- */
+.live-pass-card {
+  position: relative;
+  border-radius: 18px;
+  padding: 24px 20px;
+  text-align: center;
+  background: linear-gradient(160deg, rgba(16, 185, 129, 0.22), rgba(19, 26, 33, 0.96));
+  border: 2px solid var(--success);
+  box-shadow: 0 0 36px rgba(52, 211, 153, 0.22);
+  overflow: hidden;
+}
+.live-pass-shimmer {
+  position: absolute;
+  top: 0;
+  left: -100%;
+  width: 100%;
+  height: 5px;
+  background: linear-gradient(90deg, transparent, var(--accent), var(--success), transparent);
+  animation: passShimmer 1.8s linear infinite;
+}
+.live-pulse-dot {
+  width: 10px;
+  height: 10px;
+  border-radius: 50%;
+  background: var(--success);
+  display: inline-block;
+  box-shadow: 0 0 0 0 rgba(52, 211, 153, 0.8);
+  animation: livePulse 1.2s infinite;
+}
+.live-pass-clock {
+  font-family: var(--font-mono);
+  font-size: 1.75rem;
+  font-weight: 800;
+  letter-spacing: 0.04em;
+  color: var(--accent);
+  margin: 10px 0 4px;
+}
+.live-pass-bar-track {
+  width: 100%;
+  height: 6px;
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.1);
+  overflow: hidden;
+  margin-top: 14px;
+}
+.live-pass-bar-fill {
+  height: 100%;
+  background: linear-gradient(90deg, var(--success), var(--accent));
+  transition: width 0.25s linear;
+}
+
+@keyframes passShimmer {
+  0% { left: -100%; }
+  100% { left: 100%; }
+}
+@keyframes livePulse {
+  0% { transform: scale(0.95); box-shadow: 0 0 0 0 rgba(52, 211, 153, 0.75); }
+  70% { transform: scale(1.1); box-shadow: 0 0 0 10px rgba(52, 211, 153, 0); }
+  100% { transform: scale(0.95); box-shadow: 0 0 0 0 rgba(52, 211, 153, 0); }
+}

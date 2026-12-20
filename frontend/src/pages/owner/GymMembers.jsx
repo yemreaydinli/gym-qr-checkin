@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { ownerApi, API_URL } from '../../api/client';
 import { formatDateTR } from '../../utils/device';
 
@@ -19,6 +19,9 @@ export default function GymMembers({ gym }) {
   const [notice, setNotice] = useState('');
   const [error, setError] = useState('');
 
+  const photoFileRef = useRef(null);
+  const photoTargetMemberRef = useRef(null);
+
   function load() {
     setLoading(true);
     ownerApi.get(`/members/gym/${gym.id}`)
@@ -28,6 +31,49 @@ export default function GymMembers({ gym }) {
   }
 
   useEffect(() => { load(); }, [gym.id]);
+
+  function triggerOwnerPhotoUpload(member) {
+    photoTargetMemberRef.current = member;
+    photoFileRef.current?.click();
+  }
+
+  async function handleOwnerPhotoSelected(e) {
+    const file = e.target.files?.[0];
+    const targetMember = photoTargetMemberRef.current;
+    if (!file || !targetMember) return;
+
+    setError('');
+    setNotice('');
+    const formData = new FormData();
+    formData.append('photo', file);
+    try {
+      await ownerApi.post(`/members/gym/${gym.id}/member/${targetMember.id}/photo`, formData, {
+        headers: { 'Content-Type': 'multipart/form-data' },
+      });
+      setNotice(`${targetMember.full_name} için profil fotoğrafı güncellendi.`);
+      load();
+    } catch (err) {
+      setError(err.response?.data?.error || 'Fotoğraf yüklenemedi.');
+    } finally {
+      if (e.target) e.target.value = '';
+      photoTargetMemberRef.current = null;
+    }
+  }
+
+  async function unlockMemberPhoto(member) {
+    if (!window.confirm(`${member.full_name} adlı üyenin mevcut fotoğrafını silip tekrar fotoğraf yükleme izni vermek istiyor musunuz?`)) {
+      return;
+    }
+    setError('');
+    setNotice('');
+    try {
+      await ownerApi.delete(`/members/gym/${gym.id}/member/${member.id}/photo`);
+      setNotice(`${member.full_name} fotoğraf kilidi açıldı; üye kendi uygulamasından yeni fotoğraf yükleyebilir.`);
+      load();
+    } catch (err) {
+      setError(err.response?.data?.error || 'Fotoğraf kilidi sıfırlanamadı.');
+    }
+  }
 
   async function toggleStatus(member) {
     setError('');
@@ -121,6 +167,14 @@ export default function GymMembers({ gym }) {
 
   return (
     <div>
+      <input
+        ref={photoFileRef}
+        type="file"
+        accept="image/*"
+        style={{ display: 'none' }}
+        onChange={handleOwnerPhotoSelected}
+      />
+
       <div className="card-title-row" style={{ flexWrap: 'wrap', gap: 10 }}>
         <h2 style={{ margin: 0 }}>Üyeler ({members.length})</h2>
         {members.length > 0 && (
@@ -159,7 +213,12 @@ export default function GymMembers({ gym }) {
             return (
               <div key={m.id} style={{ borderBottom: '1px solid var(--border)', padding: '14px 0' }}>
                 <div style={{ display: 'flex', alignItems: 'center', gap: 12, flexWrap: 'wrap' }}>
-                  <div className="avatar">
+                  <div
+                    className="avatar"
+                    style={{ cursor: 'pointer' }}
+                    title="Fotoğraf yüklemek/değiştirmek için tıklayın"
+                    onClick={() => triggerOwnerPhotoUpload(m)}
+                  >
                     {m.photo_url
                       ? <img src={`${API_URL}${m.photo_url}`} alt={m.full_name} />
                       : m.full_name.slice(0, 2).toUpperCase()}
@@ -170,6 +229,7 @@ export default function GymMembers({ gym }) {
                       <span>{m.full_name}</span>
                       {m.status === 'suspended' && <span className="badge badge-danger">Askıda</span>}
                       {!m.invite_used_at && <span className="badge badge-muted">Kayıt bekliyor</span>}
+                      {m.photo_url && <span className="badge badge-muted" title="Fotoğraf kilitli">🔒 Foto</span>}
                       {m.device_count > 1 && (
                         <span className="badge badge-warning" title="Çoklu cihaz risk sinyali">
                           ⚠ {m.device_count} cihaz
@@ -179,6 +239,27 @@ export default function GymMembers({ gym }) {
                     <div className="text-dim text-sm mono">
                       {m.phone_number} · {m.package_type || 'Paket yok'}
                       {m.start_date && m.end_date && ` (${formatDateTR(m.start_date)} → ${formatDateTR(m.end_date)})`}
+                    </div>
+
+                    <div style={{ marginTop: 6, display: 'flex', gap: 8, flexWrap: 'wrap', alignItems: 'center' }}>
+                      <button
+                        type="button"
+                        className="link-muted"
+                        style={{ background: 'none', border: 'none', padding: 0, fontSize: '0.78rem' }}
+                        onClick={() => triggerOwnerPhotoUpload(m)}
+                      >
+                        {m.photo_url ? '📷 Fotoğrafı değiştir' : '📷 Fotoğraf yükle'}
+                      </button>
+                      {m.photo_url && (
+                        <button
+                          type="button"
+                          className="link-muted"
+                          style={{ background: 'none', border: 'none', padding: 0, fontSize: '0.78rem' }}
+                          onClick={() => unlockMemberPhoto(m)}
+                        >
+                          🔓 Fotoğraf kilidini aç
+                        </button>
+                      )}
                     </div>
 
                     {!m.invite_used_at && m.invite_code && (
