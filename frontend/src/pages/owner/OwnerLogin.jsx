@@ -2,6 +2,7 @@ import { useState } from 'react';
 import { Link, useNavigate } from 'react-router-dom';
 import { ownerApi } from '../../api/client';
 import { useOwnerAuth } from '../../context/AuthContext';
+import TopBar from '../../components/TopBar.jsx';
 
 export default function OwnerLogin() {
   const navigate = useNavigate();
@@ -27,9 +28,7 @@ export default function OwnerLogin() {
 
   return (
     <div className="app-shell">
-      <div className="topbar">
-        <div className="brand"><span className="brand-mark">Q</span><span>Salon Sahibi Girişi</span></div>
-      </div>
+      <TopBar title="Salon Sahibi Girişi" />
       <div className="page page-narrow">
         <h1>Tekrar hoş geldin</h1>
         <p className="subtitle">Salonunu yönetmek için giriş yap.</p>

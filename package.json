@@ -1,0 +1,14 @@
+{
+  "name": "gym-qr-checkin",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Spor Salonu QR Giriş Kontrol Sistemi (Backend + Frontend)",
+  "scripts": {
+    "install:all": "npm --prefix backend install && npm --prefix frontend install",
+    "migrate": "npm --prefix backend run migrate",
+    "dev:backend": "npm --prefix backend run dev",
+    "dev:frontend": "npm --prefix frontend run dev",
+    "build": "npm --prefix frontend run build",
+    "test": "npm --prefix backend test"
+  }
+}

@@ -24,28 +24,38 @@ export default function GymWorkspace() {
   const navigate = useNavigate();
   const location = useLocation();
   const [gym, setGym] = useState(null);
+  const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
 
   useEffect(() => {
     setGym(null);
+    setError('');
+    setLoading(true);
     ownerApi.get(`/gyms/${gymId}`)
       .then(({ data }) => setGym(data.gym))
-      .catch((err) => setError(err.response?.data?.error || 'Salon yüklenemedi.'));
+      .catch((err) => setError(err.response?.data?.error || 'Salon yüklenemedi.'))
+      .finally(() => setLoading(false));
   }, [gymId]);
 
   const activeTab = TABS.find((t) => location.pathname.endsWith(`/${t.key}`))?.key || 'live';
 
   return (
     <div className="app-shell">
-      <TopBar title={gym?.name || 'Salon'} onLogout={() => { logout(); navigate('/'); }} />
+      <TopBar title={gym?.name || 'Salon'} brandTo="/owner/dashboard" onLogout={() => { logout(); navigate('/'); }} />
       <div className="page">
         <Link to="/owner/dashboard" className="link-muted text-sm">← Salonlarım</Link>
 
         {error && <div className="alert alert-danger" style={{ marginTop: 16 }}>{error}</div>}
+        {loading && !gym && <p className="text-dim" style={{ marginTop: 16 }}>Salon yükleniyor...</p>}
 
         {gym && (
           <>
-            <h1 style={{ marginTop: 12 }}>{gym.name}</h1>
+            <div className="card-title-row" style={{ marginTop: 12, marginBottom: 6 }}>
+              <h1 style={{ margin: 0 }}>{gym.name}</h1>
+              <span className={`badge ${gym.is_active ? 'badge-success' : 'badge-muted'}`}>
+                {gym.is_active ? 'Aktif' : 'Pasif'}
+              </span>
+            </div>
             <div className="tabs">
               {TABS.map((t) => (
                 <Link key={t.key} to={`/owner/gyms/${gymId}/${t.key}`} className={`tab ${activeTab === t.key ? 'active' : ''}`}>

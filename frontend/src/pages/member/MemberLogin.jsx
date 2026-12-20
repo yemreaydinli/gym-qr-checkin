@@ -1,12 +1,22 @@
 import { useState } from 'react';
 import { Link, useNavigate } from 'react-router-dom';
-import { memberApi } from '../../api/client';
+import { memberApi, getRememberedGymId } from '../../api/client';
 import { useMemberAuth } from '../../context/AuthContext';
+import { getDeviceFingerprint } from '../../utils/device';
+import TopBar from '../../components/TopBar.jsx';
 
 export default function MemberLogin() {
   const navigate = useNavigate();
   const { login } = useMemberAuth();
-  const [form, setForm] = useState({ gym_id: '', phone_number: '', password: '' });
+  const rememberedGym = getRememberedGymId();
+
+  const [form, setForm] = useState({
+    phone_number: '',
+    password: '',
+    gym_id: '',
+  });
+  const [gymChoices, setGymChoices] = useState(null);
+  const [showManualGymId, setShowManualGymId] = useState(false);
   const [error, setError] = useState('');
   const [loading, setLoading] = useState(false);
 
@@ -15,7 +25,24 @@ export default function MemberLogin() {
     setError('');
     setLoading(true);
     try {
-      const { data } = await memberApi.post('/auth/member/login', form);
+      const payload = {
+        phone_number: form.phone_number,
+        password: form.password,
+        device_fingerprint: getDeviceFingerprint(),
+      };
+      if (form.gym_id.trim()) {
+        payload.gym_id = form.gym_id.trim();
+      }
+
+      const { data } = await memberApi.post('/auth/member/login', payload);
+
+      if (data.requires_gym_selection && Array.isArray(data.gyms)) {
+        setGymChoices(data.gyms);
+        const preferred = data.gyms.find((g) => g.id === rememberedGym)?.id || data.gyms[0]?.id || '';
+        setForm((prev) => ({ ...prev, gym_id: preferred }));
+        return;
+      }
+
       login({ accessToken: data.accessToken, refreshToken: data.refreshToken }, data.member);
       navigate('/member/home');
     } catch (err) {
@@ -27,29 +54,83 @@ export default function MemberLogin() {
 
   return (
     <div className="app-shell">
-      <div className="topbar">
-        <div className="brand"><span className="brand-mark">Q</span><span>Üye Girişi</span></div>
-      </div>
+      <TopBar title="Üye Girişi" />
       <div className="page page-narrow">
         <h1>Tekrar hoş geldin</h1>
-        <p className="subtitle">Salon ID'ni salon sahibinden öğrenebilirsin (ilk kayıtta otomatik hatırlanır).</p>
+        <p className="subtitle">Telefon numaran ve şifrenle hızlıca giriş yap.</p>
 
         {error && <div className="alert alert-danger">{error}</div>}
 
         <form onSubmit={handleSubmit} className="card">
           <div className="field">
-            <label>Salon ID</label>
-            <input required className="mono" value={form.gym_id} onChange={(e) => setForm({ ...form, gym_id: e.target.value })} />
-          </div>
-          <div className="field">
             <label>Telefon numarası</label>
-            <input required value={form.phone_number} onChange={(e) => setForm({ ...form, phone_number: e.target.value })} />
+            <input
+              required
+              placeholder="05XX XXX XX XX"
+              value={form.phone_number}
+              onChange={(e) => {
+                setGymChoices(null);
+                setForm({ ...form, phone_number: e.target.value, gym_id: showManualGymId ? form.gym_id : '' });
+              }}
+            />
           </div>
           <div className="field">
             <label>Şifre</label>
-            <input required type="password" value={form.password} onChange={(e) => setForm({ ...form, password: e.target.value })} />
+            <input
+              required
+              type="password"
+              value={form.password}
+              onChange={(e) => setForm({ ...form, password: e.target.value })}
+            />
           </div>
-          <button className="btn btn-primary" disabled={loading}>{loading ? 'Giriş yapılıyor...' : 'Giriş yap'}</button>
+
+          {gymChoices && (
+            <div className="field">
+              <label>Giriş yapılacak salonu seçin</label>
+              <select
+                required
+                value={form.gym_id}
+                onChange={(e) => setForm({ ...form, gym_id: e.target.value })}
+              >
+                {gymChoices.map((g) => (
+                  <option key={g.id} value={g.id}>{g.name}</option>
+                ))}
+              </select>
+            </div>
+          )}
+
+          {!gymChoices && showManualGymId && (
+            <div className="field">
+              <label>Salon ID (isteğe bağlı)</label>
+              <input
+                className="mono"
+                placeholder={rememberedGym || 'Örn: xxxxxxxx-xxxx-...'}
+                value={form.gym_id}
+                onChange={(e) => setForm({ ...form, gym_id: e.target.value })}
+              />
+            </div>
+          )}
+
+          {!gymChoices && (
+            <div style={{ marginBottom: 14 }}>
+              <button
+                type="button"
+                className="link-muted"
+                style={{ background: 'none', border: 'none', padding: 0, fontSize: '0.8rem' }}
+                onClick={() => {
+                  const next = !showManualGymId;
+                  setShowManualGymId(next);
+                  setForm((f) => ({ ...f, gym_id: next ? rememberedGym : '' }));
+                }}
+              >
+                {showManualGymId ? 'Salon ID alanını gizle' : 'Farklı salon / Salon ID belirt (isteğe bağlı)'}
+              </button>
+            </div>
+          )}
+
+          <button className="btn btn-primary" disabled={loading}>
+            {loading ? 'Giriş yapılıyor...' : (gymChoices ? 'Seçili salona giriş yap' : 'Giriş yap')}
+          </button>
         </form>
 
         <p className="text-dim text-sm">

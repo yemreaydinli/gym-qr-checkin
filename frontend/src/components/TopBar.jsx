@@ -1,10 +1,12 @@
-export default function TopBar({ title, onLogout, right }) {
+import { Link } from 'react-router-dom';
+
+export default function TopBar({ title, onLogout, right, brandTo = '/' }) {
   return (
     <div className="topbar">
-      <div className="brand">
+      <Link to={brandTo} className="brand" style={{ textDecoration: 'none' }}>
         <span className="brand-mark">Q</span>
         <span>{title || 'QR Giriş'}</span>
-      </div>
+      </Link>
       <div className="topbar-actions">
         {right}
         {onLogout && (

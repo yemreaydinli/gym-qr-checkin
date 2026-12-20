@@ -58,7 +58,7 @@ export default function GymCreate() {
 
   return (
     <div className="app-shell">
-      <TopBar title="Yeni Salon" onLogout={() => { logout(); navigate('/'); }} />
+      <TopBar title="Yeni Salon" brandTo="/owner/dashboard" onLogout={() => { logout(); navigate('/'); }} />
       <div className="page page-narrow">
         <Link to="/owner/dashboard" className="link-muted text-sm">← Salonlarım</Link>
         <h1 style={{ marginTop: 12 }}>Salon bilgilerini gir</h1>

@@ -1,4 +1,5 @@
 const { verifyAccessToken } = require('./utils/jwt');
+const { isValidUuid } = require('./utils/token');
 const { pool } = require('./config/db');
 
 let ioInstance = null;
@@ -14,21 +15,33 @@ function initSocket(io) {
   ioInstance = io;
 
   io.on('connection', (socket) => {
-    socket.on('join-gym-room', async ({ gymId, token }) => {
+    socket.on('join-gym-room', async ({ gymId, token } = {}) => {
       try {
-        if (!gymId || !token) return;
+        if (!gymId || !token || !isValidUuid(gymId)) {
+          socket.emit('join-gym-room-error', { reason: 'invalid_request' });
+          return;
+        }
 
         const decoded = verifyAccessToken(token);
-        if (decoded.role !== 'owner') return;
+        if (decoded.role !== 'owner') {
+          socket.emit('join-gym-room-error', { reason: 'forbidden' });
+          return;
+        }
 
         const result = await pool.query('SELECT owner_id FROM gyms WHERE id = $1', [gymId]);
-        if (result.rows.length === 0) return;
-        if (result.rows[0].owner_id !== decoded.id) return; // sahiplik doğrulanmadı
+        if (result.rows.length === 0) {
+          socket.emit('join-gym-room-error', { reason: 'not_found' });
+          return;
+        }
+        if (result.rows[0].owner_id !== decoded.id) {
+          socket.emit('join-gym-room-error', { reason: 'forbidden' });
+          return;
+        }
 
         socket.join(`gym:${gymId}`);
         socket.emit('joined-gym-room', { gymId });
       } catch (err) {
-        // sessizce yoksay - geçersiz token/salon
+        socket.emit('join-gym-room-error', { reason: 'unauthorized' });
       }
     });
 
@@ -40,7 +53,7 @@ function initSocket(io) {
 
 /** Belirli bir salonun canlı ekranına olay yayınlar. */
 function emitToGym(gymId, event, payload) {
-  if (!ioInstance) return;
+  if (!ioInstance || !gymId) return;
   ioInstance.to(`gym:${gymId}`).emit(event, payload);
 }
 

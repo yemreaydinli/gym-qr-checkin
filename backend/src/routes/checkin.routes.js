@@ -4,6 +4,7 @@ const { pool } = require('../config/db');
 const { authenticate, requireRole } = require('../middleware/auth');
 const { requireGymOwnership } = require('../middleware/ownership');
 const { haversineDistanceMeters } = require('../utils/haversine');
+const { recordMemberDevice } = require('../utils/device');
 const { emitToGym } = require('../socket');
 const { checkinLimiter } = require('../middleware/rateLimiter');
 
@@ -12,16 +13,17 @@ const router = express.Router();
 function handleValidation(req, res, next) {
   const errors = validationResult(req);
   if (!errors.isEmpty()) {
-    return res.status(400).json({ error: 'Geçersiz veri.', details: errors.array() });
+    const firstMsg = errors.array()[0]?.msg;
+    const message = firstMsg && firstMsg !== 'Invalid value' ? firstMsg : 'Geçersiz veri.';
+    return res.status(400).json({ error: message, details: errors.array() });
   }
   next();
 }
 
-// Konum doğruluğu (accuracy) bu değerden (metre) kötüyse veya izin verilen
-// yarıçaptan büyükse konum güvenilir sayılmaz.
-const MAX_ACCEPTABLE_ACCURACY_METERS = 100;
+// Konum doğruluğu (accuracy) hem bu temel eşikten hem de salonun izin verilen yarıçapından kötüyse reddedilir.
+const BASE_MAX_ACCURACY_METERS = Number(process.env.MAX_ACCEPTABLE_ACCURACY_METERS) || 150;
 
-/** Ortak yardımcı: bir check-in kaydı yazar ve ilgili salon canlı ekranına yayınlar. */
+/** Ortak yardımcı: bir check-in kaydı yazar. */
 async function recordCheckin({ member_id, gym_id, latitude, longitude, accuracy_meters, distance_meters, result }) {
   const inserted = await pool.query(
     `INSERT INTO checkins (member_id, gym_id, latitude, longitude, accuracy_meters, distance_meters, result)
@@ -31,6 +33,26 @@ async function recordCheckin({ member_id, gym_id, latitude, longitude, accuracy_
   return inserted.rows[0];
 }
 
+function buildBroadcast(member, checkin, membership, deviceInfo = null) {
+  return {
+    checkin_id: checkin.id,
+    result: checkin.result,
+    timestamp: checkin.timestamp,
+    distance_meters: checkin.distance_meters,
+    member: member
+      ? {
+          id: member.id,
+          full_name: member.full_name,
+          photo_url: member.photo_url,
+        }
+      : null,
+    membership_status: membership ? membership.computed_status : null,
+    membership_end_date: membership ? membership.end_date : null,
+    device_count: deviceInfo?.device_count || 0,
+    is_new_device: Boolean(deviceInfo?.is_new_device),
+  };
+}
+
 // ============= (ÜYE) QR OKUTUP GİRİŞ YAP =============
 router.post(
   '/',
@@ -38,54 +60,106 @@ router.post(
   authenticate,
   requireRole('member'),
   [
-    body('qr_token').notEmpty().withMessage('QR verisi eksik.'),
-    body('latitude').isFloat({ min: -90, max: 90 }),
-    body('longitude').isFloat({ min: -180, max: 180 }),
-    body('accuracy').isFloat({ min: 0 }),
+    body('qr_token').trim().notEmpty().withMessage('QR verisi eksik.'),
+    body('latitude').isFloat({ min: -90, max: 90 }).withMessage('Geçersiz enlem.'),
+    body('longitude').isFloat({ min: -180, max: 180 }).withMessage('Geçersiz boylam.'),
+    body('accuracy').isFloat({ min: 0 }).withMessage('Geçersiz konum doğruluğu.'),
+    body('device_fingerprint').optional({ values: 'falsy' }).isString(),
   ],
   handleValidation,
   async (req, res, next) => {
     try {
-      const { qr_token, latitude, longitude, accuracy } = req.body;
+      const { qr_token, latitude, longitude, accuracy, device_fingerprint } = req.body;
+
+      // Üye kaydını al (cihaz takibi ve canlı ekran yayını için)
+      const memberResult = await pool.query('SELECT * FROM members WHERE id = $1', [req.user.id]);
+      const member = memberResult.rows[0] || null;
+      if (!member) {
+        return res.status(401).json({ error: 'Üye kaydı bulunamadı.' });
+      }
+
+      const deviceInfo = await recordMemberDevice(pool, member.id, device_fingerprint);
 
       // 1) QR token'dan salonu bul (gym_id doğrudan kullanılmıyor)
       const gymResult = await pool.query('SELECT * FROM gyms WHERE qr_token = $1', [qr_token]);
-      if (gymResult.rows.length === 0 || !gymResult.rows[0].is_active) {
+      if (gymResult.rows.length === 0) {
+        // Bilinmeyen QR okutulduğunda üyenin kendi salonuna logla (salon hala mevcutsa)
+        const fallbackGymRes = await pool.query('SELECT id FROM gyms WHERE id = $1', [member.gym_id]);
+        const fallbackGymId = fallbackGymRes.rows[0]?.id || null;
+
         const failed = await recordCheckin({
-          member_id: req.user.id, gym_id: null, latitude, longitude,
-          accuracy_meters: accuracy, distance_meters: null, result: 'failed_invalid_qr',
+          member_id: member.id,
+          gym_id: fallbackGymId,
+          latitude,
+          longitude,
+          accuracy_meters: accuracy,
+          distance_meters: null,
+          result: 'failed_invalid_qr',
         });
-        return res.status(404).json({ error: 'Geçersiz veya pasif QR kod.', checkin: failed });
+        if (fallbackGymId) {
+          emitToGym(fallbackGymId, 'checkin-result', buildBroadcast(member, failed, null, deviceInfo));
+        }
+        return res.status(404).json({ error: 'Geçersiz QR kod.', checkin: failed });
       }
+
       const gym = gymResult.rows[0];
 
-      // 2) Üyenin gerçekten BU salona ait olduğunu doğrula (yanlış salon QR'ı okutma senaryosu)
-      const memberResult = await pool.query('SELECT * FROM members WHERE id = $1', [req.user.id]);
-      const member = memberResult.rows[0];
-
-      if (!member || member.gym_id !== gym.id) {
+      if (!gym.is_active) {
         const failed = await recordCheckin({
-          member_id: req.user.id, gym_id: gym.id, latitude, longitude,
-          accuracy_meters: accuracy, distance_meters: null, result: 'failed_wrong_gym',
+          member_id: member.id,
+          gym_id: gym.id,
+          latitude,
+          longitude,
+          accuracy_meters: accuracy,
+          distance_meters: null,
+          result: 'failed_invalid_qr',
         });
+        emitToGym(gym.id, 'checkin-result', buildBroadcast(member, failed, null, deviceInfo));
+        return res.status(403).json({ error: 'Bu salon şu anda girişlere kapalı (pasif).', checkin: failed });
+      }
+
+      // 2) Üyenin gerçekten BU salona ait olduğunu doğrula (yanlış salon QR'ı okutma senaryosu)
+      if (member.gym_id !== gym.id) {
+        const failed = await recordCheckin({
+          member_id: member.id,
+          gym_id: gym.id,
+          latitude,
+          longitude,
+          accuracy_meters: accuracy,
+          distance_meters: null,
+          result: 'failed_wrong_gym',
+        });
+        emitToGym(gym.id, 'checkin-result', buildBroadcast(member, failed, null, deviceInfo));
         return res.status(403).json({ error: 'Bu QR kod sizin üyesi olduğunuz salona ait değil.', checkin: failed });
       }
 
       if (member.status === 'suspended') {
         const failed = await recordCheckin({
-          member_id: member.id, gym_id: gym.id, latitude, longitude,
-          accuracy_meters: accuracy, distance_meters: null, result: 'failed_suspended',
+          member_id: member.id,
+          gym_id: gym.id,
+          latitude,
+          longitude,
+          accuracy_meters: accuracy,
+          distance_meters: null,
+          result: 'failed_suspended',
         });
-        return res.status(403).json({ error: 'Üyeliğiniz askıya alınmış.', checkin: failed });
+        emitToGym(gym.id, 'checkin-result', buildBroadcast(member, failed, null, deviceInfo));
+        return res.status(403).json({ error: 'Üyeliğiniz askıya alınmış. Salon yönetimi ile iletişime geçin.', checkin: failed });
       }
 
       // 3) Konum doğruluğu (accuracy) çok kötüyse konumu güvenilir sayma
-      if (accuracy > MAX_ACCEPTABLE_ACCURACY_METERS) {
+      const maxAcceptableAccuracy = Math.max(BASE_MAX_ACCURACY_METERS, gym.allowed_radius_meters);
+      if (accuracy > maxAcceptableAccuracy) {
         const failed = await recordCheckin({
-          member_id: member.id, gym_id: gym.id, latitude, longitude,
-          accuracy_meters: accuracy, distance_meters: null, result: 'failed_low_accuracy',
+          member_id: member.id,
+          gym_id: gym.id,
+          latitude,
+          longitude,
+          accuracy_meters: accuracy,
+          distance_meters: null,
+          result: 'failed_low_accuracy',
         });
-        emitToGym(gym.id, 'checkin-result', buildBroadcast(member, failed, null));
+        emitToGym(gym.id, 'checkin-result', buildBroadcast(member, failed, null, deviceInfo));
         return res.status(400).json({
           error: `Konum doğruluğu yetersiz (±${Math.round(accuracy)}m). Açık bir alanda tekrar deneyin.`,
           checkin: failed,
@@ -96,10 +170,15 @@ router.post(
       const distance = haversineDistanceMeters(latitude, longitude, gym.latitude, gym.longitude);
       if (distance > gym.allowed_radius_meters) {
         const failed = await recordCheckin({
-          member_id: member.id, gym_id: gym.id, latitude, longitude,
-          accuracy_meters: accuracy, distance_meters: distance, result: 'failed_out_of_range',
+          member_id: member.id,
+          gym_id: gym.id,
+          latitude,
+          longitude,
+          accuracy_meters: accuracy,
+          distance_meters: distance,
+          result: 'failed_out_of_range',
         });
-        emitToGym(gym.id, 'checkin-result', buildBroadcast(member, failed, null));
+        emitToGym(gym.id, 'checkin-result', buildBroadcast(member, failed, null, deviceInfo));
         return res.status(400).json({
           error: `Salon dışındasınız (yaklaşık ${Math.round(distance)}m uzaklıkta, izin verilen ${gym.allowed_radius_meters}m).`,
           checkin: failed,
@@ -118,10 +197,15 @@ router.post(
         );
         if (recentResult.rows.length > 0) {
           const failed = await recordCheckin({
-            member_id: member.id, gym_id: gym.id, latitude, longitude,
-            accuracy_meters: accuracy, distance_meters: distance, result: 'duplicate',
+            member_id: member.id,
+            gym_id: gym.id,
+            latitude,
+            longitude,
+            accuracy_meters: accuracy,
+            distance_meters: distance,
+            result: 'duplicate',
           });
-          emitToGym(gym.id, 'checkin-result', buildBroadcast(member, failed, null));
+          emitToGym(gym.id, 'checkin-result', buildBroadcast(member, failed, null, deviceInfo));
           return res.status(429).json({
             error: `Zaten yakın zamanda giriş yaptınız. Lütfen ${dupWindowMinutes} dakika bekleyin.`,
             checkin: failed,
@@ -134,58 +218,82 @@ router.post(
         `SELECT *,
                 CASE
                   WHEN frozen THEN 'frozen'
+                  WHEN CURRENT_DATE < start_date THEN 'upcoming'
                   WHEN CURRENT_DATE BETWEEN start_date AND end_date THEN 'active'
                   ELSE 'expired'
                 END AS computed_status
-         FROM memberships WHERE member_id = $1 ORDER BY end_date DESC LIMIT 1`,
+         FROM memberships WHERE member_id = $1 ORDER BY end_date DESC, created_at DESC LIMIT 1`,
         [member.id]
       );
       const membership = membershipResult.rows[0];
 
       if (!membership || membership.computed_status !== 'active') {
         const failed = await recordCheckin({
-          member_id: member.id, gym_id: gym.id, latitude, longitude,
-          accuracy_meters: accuracy, distance_meters: distance, result: 'failed_expired_membership',
+          member_id: member.id,
+          gym_id: gym.id,
+          latitude,
+          longitude,
+          accuracy_meters: accuracy,
+          distance_meters: distance,
+          result: 'failed_expired_membership',
         });
-        emitToGym(gym.id, 'checkin-result', buildBroadcast(member, failed, membership));
+        emitToGym(gym.id, 'checkin-result', buildBroadcast(member, failed, membership, deviceInfo));
+
+        let errMsg = 'Üyeliğinizin süresi dolmuş. Lütfen salon ile iletişime geçin.';
+        if (membership?.computed_status === 'frozen') {
+          errMsg = 'Üyeliğiniz dondurulmuş durumda.';
+        } else if (membership?.computed_status === 'upcoming') {
+          errMsg = `Üyeliğiniz henüz başlamamış (başlangıç: ${membership.start_date}).`;
+        }
+
         return res.status(403).json({
-          error: membership && membership.computed_status === 'frozen'
-            ? 'Üyeliğiniz dondurulmuş.'
-            : 'Üyeliğinizin süresi dolmuş. Lütfen salon ile iletişime geçin.',
+          error: errMsg,
           checkin: failed,
         });
       }
 
       // 7) BAŞARILI GİRİŞ
       const success = await recordCheckin({
-        member_id: member.id, gym_id: gym.id, latitude, longitude,
-        accuracy_meters: accuracy, distance_meters: distance, result: 'success',
+        member_id: member.id,
+        gym_id: gym.id,
+        latitude,
+        longitude,
+        accuracy_meters: accuracy,
+        distance_meters: distance,
+        result: 'success',
       });
 
-      emitToGym(gym.id, 'checkin-result', buildBroadcast(member, success, membership));
+      emitToGym(gym.id, 'checkin-result', buildBroadcast(member, success, membership, deviceInfo));
 
-      res.status(201).json({ checkin: success, distance_meters: Math.round(distance), membership });
+      res.status(201).json({
+        checkin: success,
+        distance_meters: Math.round(distance),
+        membership,
+        device_count: deviceInfo.device_count,
+      });
     } catch (err) {
       next(err);
     }
   }
 );
 
-function buildBroadcast(member, checkin, membership) {
-  return {
-    checkin_id: checkin.id,
-    result: checkin.result,
-    timestamp: checkin.timestamp,
-    distance_meters: checkin.distance_meters,
-    member: {
-      id: member.id,
-      full_name: member.full_name,
-      photo_url: member.photo_url,
-    },
-    membership_status: membership ? membership.computed_status : null,
-    membership_end_date: membership ? membership.end_date : null,
-  };
-}
+// ============= (ÜYE) KENDİ GİRİŞ GEÇMİŞİ =============
+router.get('/me', authenticate, requireRole('member'), async (req, res, next) => {
+  try {
+    const result = await pool.query(
+      `SELECT c.id, c."timestamp", c.distance_meters, c.result, g.name AS gym_name
+       FROM checkins c
+       LEFT JOIN gyms g ON g.id = c.gym_id
+       WHERE c.member_id = $1
+       ORDER BY c."timestamp" DESC
+       LIMIT 15`,
+      [req.user.id]
+    );
+    res.json({ checkins: result.rows });
+  } catch (err) {
+    next(err);
+  }
+});
 
 // ============= (SALON SAHİBİ) GİRİŞ GEÇMİŞİ / RAPORLAMA (ownership korumalı) =============
 router.get('/gym/:gymId', authenticate, requireRole('owner'), requireGymOwnership, async (req, res, next) => {
@@ -198,13 +306,17 @@ router.get('/gym/:gymId', authenticate, requireRole('owner'), requireGymOwnershi
       params.push(result);
       filter = `AND c.result = $${params.length}`;
     }
-    params.push(Math.min(Number(limit) || 100, 500));
-    params.push(Number(offset) || 0);
+    params.push(Math.min(Math.max(Number(limit) || 100, 1), 500));
+    params.push(Math.max(Number(offset) || 0, 0));
 
     const query = `
-      SELECT c.*, m.full_name, m.photo_url
+      SELECT c.*, m.full_name, m.photo_url,
+             COALESCE(dev.device_count, 0)::int AS device_count
       FROM checkins c
       LEFT JOIN members m ON m.id = c.member_id
+      LEFT JOIN LATERAL (
+        SELECT COUNT(*)::int AS device_count FROM member_devices WHERE member_id = c.member_id AND is_active = true
+      ) dev ON true
       WHERE c.gym_id = $1 ${filter}
       ORDER BY c."timestamp" DESC
       LIMIT $${params.length - 1} OFFSET $${params.length}

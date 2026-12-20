@@ -3,6 +3,7 @@ const express = require('express');
 const http = require('http');
 const cors = require('cors');
 const helmet = require('helmet');
+const fs = require('fs');
 const path = require('path');
 const { Server } = require('socket.io');
 
@@ -18,21 +19,38 @@ const checkinRoutes = require('./routes/checkin.routes');
 const app = express();
 const server = http.createServer(app);
 
-const CLIENT_ORIGIN = process.env.CLIENT_ORIGIN || 'http://localhost:5173';
+const rawOrigins = process.env.CLIENT_ORIGIN || 'http://localhost:5173,http://127.0.0.1:5173';
+const allowedOrigins = rawOrigins
+  .split(',')
+  .map((o) => o.trim())
+  .filter(Boolean);
+
+const corsOrigin = allowedOrigins.includes('*') ? true : allowedOrigins;
 
 const io = new Server(server, {
-  cors: { origin: CLIENT_ORIGIN, methods: ['GET', 'POST'] },
+  cors: {
+    origin: corsOrigin,
+    methods: ['GET', 'POST'],
+    credentials: true,
+  },
 });
 initSocket(io);
 
 // ---- Güvenlik middleware'leri ----
-app.use(helmet());
-app.use(cors({ origin: CLIENT_ORIGIN, credentials: true }));
+// Farklı porttaki frontend'in /uploads altındaki üye fotoğraflarını yükleyebilmesi için cross-origin izin verilir.
+app.use(
+  helmet({
+    crossOriginResourcePolicy: { policy: 'cross-origin' },
+  })
+);
+app.use(cors({ origin: corsOrigin, credentials: true }));
 app.use(express.json({ limit: '2mb' }));
 app.use(generalLimiter);
 
 // Yüklenen fotoğraflar (statik)
-app.use('/uploads', express.static(path.join(__dirname, 'uploads')));
+const uploadsDir = path.join(__dirname, 'uploads');
+fs.mkdirSync(uploadsDir, { recursive: true });
+app.use('/uploads', express.static(uploadsDir));
 
 // ---- Sağlık kontrolü ----
 app.get('/api/health', (req, res) => res.json({ status: 'ok', time: new Date().toISOString() }));
@@ -49,7 +67,11 @@ app.use((req, res) => res.status(404).json({ error: 'Uç nokta bulunamadı.' }))
 // ---- Merkezi hata yakalayıcı ----
 app.use(errorHandler);
 
-const PORT = process.env.PORT || 4000;
-server.listen(PORT, () => {
-  console.log(`🏋️  QR Gym backend ${PORT} portunda çalışıyor (${process.env.NODE_ENV || 'development'})`);
-});
+if (require.main === module) {
+  const PORT = process.env.PORT || 4000;
+  server.listen(PORT, () => {
+    console.log(`🏋️  QR Gym backend ${PORT} portunda çalışıyor (${process.env.NODE_ENV || 'development'})`);
+  });
+}
+
+module.exports = { app, server, io };

@@ -1,5 +1,11 @@
-import { createContext, useContext, useState, useCallback } from 'react';
-import { getStoredTokens, storeTokens, clearTokens } from '../api/client';
+import { createContext, useContext, useState, useCallback, useEffect } from 'react';
+import {
+  getStoredTokens,
+  storeTokens,
+  clearTokens,
+  setRememberedGymId,
+  safeJsonParse,
+} from '../api/client';
 
 const OwnerAuthContext = createContext(null);
 const MemberAuthContext = createContext(null);
@@ -7,8 +13,8 @@ const MemberAuthContext = createContext(null);
 export function OwnerAuthProvider({ children }) {
   const [session, setSession] = useState(() => {
     const tokens = getStoredTokens('owner');
-    const userRaw = localStorage.getItem('qrgym_owner_user');
-    return tokens ? { tokens, user: userRaw ? JSON.parse(userRaw) : null } : null;
+    const user = safeJsonParse(localStorage.getItem('qrgym_owner_user'));
+    return tokens ? { tokens, user } : null;
   });
 
   const login = useCallback((tokens, user) => {
@@ -23,6 +29,23 @@ export function OwnerAuthProvider({ children }) {
     setSession(null);
   }, []);
 
+  useEffect(() => {
+    function onExpired(e) {
+      if (e.detail?.role === 'owner') logout();
+    }
+    function onRefreshed(e) {
+      if (e.detail?.role === 'owner') {
+        setSession((prev) => (prev ? { ...prev, tokens: e.detail.tokens } : prev));
+      }
+    }
+    window.addEventListener('qrgym-auth-expired', onExpired);
+    window.addEventListener('qrgym-token-refreshed', onRefreshed);
+    return () => {
+      window.removeEventListener('qrgym-auth-expired', onExpired);
+      window.removeEventListener('qrgym-token-refreshed', onRefreshed);
+    };
+  }, [logout]);
+
   return (
     <OwnerAuthContext.Provider value={{ session, login, logout }}>
       {children}
@@ -33,13 +56,16 @@ export function OwnerAuthProvider({ children }) {
 export function MemberAuthProvider({ children }) {
   const [session, setSession] = useState(() => {
     const tokens = getStoredTokens('member');
-    const userRaw = localStorage.getItem('qrgym_member_user');
-    return tokens ? { tokens, user: userRaw ? JSON.parse(userRaw) : null } : null;
+    const user = safeJsonParse(localStorage.getItem('qrgym_member_user'));
+    return tokens ? { tokens, user } : null;
   });
 
   const login = useCallback((tokens, user) => {
     storeTokens('member', tokens);
     localStorage.setItem('qrgym_member_user', JSON.stringify(user));
+    if (user?.gym_id) {
+      setRememberedGymId(user.gym_id);
+    }
     setSession({ tokens, user });
   }, []);
 
@@ -48,6 +74,23 @@ export function MemberAuthProvider({ children }) {
     localStorage.removeItem('qrgym_member_user');
     setSession(null);
   }, []);
+
+  useEffect(() => {
+    function onExpired(e) {
+      if (e.detail?.role === 'member') logout();
+    }
+    function onRefreshed(e) {
+      if (e.detail?.role === 'member') {
+        setSession((prev) => (prev ? { ...prev, tokens: e.detail.tokens } : prev));
+      }
+    }
+    window.addEventListener('qrgym-auth-expired', onExpired);
+    window.addEventListener('qrgym-token-refreshed', onRefreshed);
+    return () => {
+      window.removeEventListener('qrgym-auth-expired', onExpired);
+      window.removeEventListener('qrgym-token-refreshed', onRefreshed);
+    };
+  }, [logout]);
 
   return (
     <MemberAuthContext.Provider value={{ session, login, logout }}>
